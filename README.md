@@ -1,5 +1,7 @@
 # CopyLane
 
+[![CI](https://github.com/WODE25500/copylane/actions/workflows/ci.yml/badge.svg)](https://github.com/WODE25500/copylane/actions/workflows/ci.yml)
+
 **Verified file transfers that can survive interruptions.**
 
 CopyLane is a local-first file transfer engine for large files, external drives,
@@ -24,6 +26,9 @@ Rust 1.89 or newer is required.
 ```powershell
 cargo build --release -p copylane-cli
 ```
+
+Windows binaries are published in [GitHub Releases](https://github.com/WODE25500/copylane/releases).
+The current binary is not code-signed, so Windows SmartScreen may show a prompt.
 
 ## Use
 

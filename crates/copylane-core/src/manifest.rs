@@ -137,11 +137,13 @@ fn read_manifest_file(path: &Path) -> Result<JobManifest> {
 pub(crate) fn validate_resume(
     manifest: &JobManifest,
     job_id: &str,
+    sources: &[PathBuf],
     destination: &Path,
     conflict_policy: ConflictPolicy,
     verify: bool,
 ) -> Result<()> {
     if manifest.plan.job_id != job_id
+        || manifest.plan.sources != sources
         || manifest.plan.destination != destination
         || manifest.plan.conflict_policy != conflict_policy
         || manifest.plan.verify != verify
@@ -150,6 +152,39 @@ pub(crate) fn validate_resume(
             path: destination.join(".copylane").join("jobs").join(job_id),
             message: "job identity or options do not match the existing manifest".to_owned(),
         });
+    }
+    for (position, entry) in manifest.plan.entries.iter().enumerate() {
+        if entry.index != position {
+            return Err(CopyError::Manifest {
+                path: destination.join(".copylane").join("jobs").join(job_id),
+                message: format!(
+                    "entry index {position} does not match stored index {}",
+                    entry.index
+                ),
+            });
+        }
+        if entry.target == destination || !entry.target.starts_with(destination) {
+            return Err(CopyError::Manifest {
+                path: destination.join(".copylane").join("jobs").join(job_id),
+                message: format!(
+                    "target {} escapes destination {}",
+                    entry.target.display(),
+                    destination.display()
+                ),
+            });
+        }
+        let is_known_source = sources
+            .iter()
+            .any(|source| entry.source == *source || entry.source.starts_with(source));
+        if !is_known_source {
+            return Err(CopyError::Manifest {
+                path: destination.join(".copylane").join("jobs").join(job_id),
+                message: format!(
+                    "source {} does not belong to the requested job",
+                    entry.source.display()
+                ),
+            });
+        }
     }
     Ok(())
 }

@@ -106,10 +106,12 @@ impl TransferJob {
         let backup = path.with_extension("json.bak");
 
         if path.exists() || backup.exists() {
+            ensure_real_directory(&destination, &job_directory)?;
             let mut manifest = read_manifest(&path)?;
             validate_resume(
                 &manifest,
                 &job_id,
+                &canonical_sources,
                 &destination,
                 options.conflict_policy,
                 options.verify,
@@ -144,8 +146,7 @@ impl TransferJob {
             buffer_size: options.buffer_size,
             states,
         };
-        fs::create_dir_all(&job_directory)
-            .map_err(|source| CopyError::io("create job directory", &job_directory, source))?;
+        ensure_real_directory(&manifest.plan.destination, &job_directory)?;
         write_manifest(&path, &manifest)?;
         Ok(Self {
             manifest_path: path,
@@ -305,12 +306,10 @@ impl TransferJob {
         let partial = self.partial_path(entry.index);
         let backup = self.backup_path(entry.index);
         if let Some(parent) = partial.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|source| CopyError::io("create partial directory", parent, source))?;
+            ensure_real_directory(&self.manifest.plan.destination, parent)?;
         }
         if let Some(parent) = entry.target.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|source| CopyError::io("create target parent", parent, source))?;
+            ensure_real_directory(&self.manifest.plan.destination, parent)?;
         }
 
         let resume_from = partial_length(&partial, entry.size_bytes)?;
@@ -369,10 +368,19 @@ impl TransferJob {
                 size_bytes: entry.size_bytes,
             });
         }
+        if cancellation.is_cancelled() {
+            partial_file
+                .sync_data()
+                .map_err(|error| CopyError::io("flush partial file", &partial, error))?;
+            return Ok(FileOutcome::Cancelled);
+        }
         partial_file
             .sync_all()
             .map_err(|error| CopyError::io("flush partial file", &partial, error))?;
         drop(partial_file);
+        if cancellation.is_cancelled() {
+            return Ok(FileOutcome::Cancelled);
+        }
 
         let current_metadata = fs::metadata(&entry.source)
             .map_err(|error| CopyError::io("recheck source metadata", &entry.source, error))?;
@@ -386,7 +394,16 @@ impl TransferJob {
         }
 
         let verified = if self.manifest.plan.verify {
-            verify_files(&entry.source, &partial, &entry.target, buffer_size)?
+            match verify_files(
+                &entry.source,
+                &partial,
+                &entry.target,
+                buffer_size,
+                cancellation,
+            )? {
+                Some(verified) => verified,
+                None => return Ok(FileOutcome::Cancelled),
+            }
         } else {
             false
         };
@@ -406,6 +423,9 @@ impl TransferJob {
                 .map_err(|error| {
                     CopyError::io("restore file modification time", &partial, error)
                 })?;
+        }
+        if cancellation.is_cancelled() {
+            return Ok(FileOutcome::Cancelled);
         }
 
         let had_existing_target = entry.target.exists();
@@ -463,9 +483,7 @@ impl TransferJob {
                 return Ok(true);
             }
             if let Some(parent) = backup.parent() {
-                fs::create_dir_all(parent).map_err(|source| {
-                    CopyError::io("create recovery backup directory", parent, source)
-                })?;
+                ensure_real_directory(&self.manifest.plan.destination, parent)?;
             }
             fs::rename(&entry.target, &backup).map_err(|source| {
                 CopyError::io(
@@ -497,8 +515,7 @@ impl TransferJob {
     ) -> Result<()> {
         if had_existing_target {
             if let Some(parent) = backup.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|source| CopyError::io("create backup directory", parent, source))?;
+                ensure_real_directory(&self.manifest.plan.destination, parent)?;
             }
             fs::rename(&entry.target, backup)
                 .map_err(|source| CopyError::io("backup existing target", &entry.target, source))?;
@@ -542,6 +559,12 @@ impl TransferJob {
     }
 
     fn persist_manifest(&self) -> Result<()> {
+        ensure_real_directory(
+            &self.manifest.plan.destination,
+            self.manifest_path
+                .parent()
+                .ok_or_else(|| CopyError::Conflict(self.manifest_path.clone()))?,
+        )?;
         write_manifest(&self.manifest_path, &self.manifest)
     }
 
@@ -573,6 +596,36 @@ impl TransferJob {
 enum FileOutcome {
     Completed,
     Cancelled,
+}
+
+fn ensure_real_directory(base: &Path, target: &Path) -> Result<()> {
+    let relative = target
+        .strip_prefix(base)
+        .map_err(|_| CopyError::Conflict(target.to_path_buf()))?;
+    let mut current = base.to_path_buf();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            continue;
+        };
+        current.push(name);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(CopyError::UnsupportedEntry(current));
+            }
+            Ok(metadata) if !metadata.file_type().is_dir() => {
+                return Err(CopyError::ConflictKindMismatch(current));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current)
+                    .map_err(|source| CopyError::io("create directory", &current, source))?;
+            }
+            Err(source) => {
+                return Err(CopyError::io("inspect directory", &current, source));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn resolve_destination_path(path: &Path) -> Result<PathBuf> {
@@ -956,9 +1009,14 @@ fn verify_files(
     target: &Path,
     display_target: &Path,
     buffer_size: usize,
-) -> Result<bool> {
-    let source_hash = hash_file(source, buffer_size)?;
-    let target_hash = hash_file(target, buffer_size)?;
+    cancellation: &CancellationSignal,
+) -> Result<Option<bool>> {
+    let Some(source_hash) = hash_file(source, buffer_size, cancellation)? else {
+        return Ok(None);
+    };
+    let Some(target_hash) = hash_file(target, buffer_size, cancellation)? else {
+        return Ok(None);
+    };
     if source_hash != target_hash {
         let source_hex = source_hash.to_hex().to_string();
         let target_hex = target_hash.to_hex().to_string();
@@ -969,15 +1027,22 @@ fn verify_files(
             target_hash: target_hex,
         });
     }
-    Ok(true)
+    Ok(Some(true))
 }
 
-fn hash_file(path: &Path, buffer_size: usize) -> Result<blake3::Hash> {
+fn hash_file(
+    path: &Path,
+    buffer_size: usize,
+    cancellation: &CancellationSignal,
+) -> Result<Option<blake3::Hash>> {
     let mut file =
         File::open(path).map_err(|error| CopyError::io("open file for hashing", path, error))?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = vec![0_u8; buffer_size.min(1024 * 1024)];
     loop {
+        if cancellation.is_cancelled() {
+            return Ok(None);
+        }
         let read = file
             .read(&mut buffer)
             .map_err(|error| CopyError::io("read file for hashing", path, error))?;
@@ -986,7 +1051,7 @@ fn hash_file(path: &Path, buffer_size: usize) -> Result<blake3::Hash> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hasher.finalize())
+    Ok(Some(hasher.finalize()))
 }
 
 fn target_key(path: &Path) -> String {
@@ -1379,5 +1444,55 @@ mod tests {
         });
         assert!(matches!(result, Err(CopyError::SourceChanged(_))));
         assert!(!destination.join("changing.bin").exists());
+    }
+
+    #[test]
+    fn rejects_resume_manifest_that_redirects_target_outside_destination() {
+        let workspace = tempdir().expect("temporary workspace");
+        let source = workspace.path().join("file.txt");
+        fs::write(&source, "content").expect("write source");
+        let destination = workspace.path().join("destination");
+        let transfer_options = options(&destination, ConflictPolicy::Fail, false);
+        let sources = vec![source];
+
+        let mut job =
+            TransferJob::prepare(&sources, transfer_options.clone()).expect("prepare job");
+        let escaped_target = workspace.path().join("escaped.txt");
+        job.manifest.plan.entries[0].target = escaped_target;
+        job.persist_manifest().expect("write tampered manifest");
+        drop(job);
+
+        let result = TransferJob::prepare(&sources, transfer_options);
+        assert!(matches!(result, Err(CopyError::Manifest { .. })));
+    }
+
+    #[test]
+    fn rejects_symlinked_internal_state_directory() {
+        let workspace = tempdir().expect("temporary workspace");
+        let source = workspace.path().join("file.txt");
+        fs::write(&source, "content").expect("write source");
+        let destination = workspace.path().join("destination");
+        let outside = workspace.path().join("outside");
+        fs::create_dir_all(&destination).expect("create destination");
+        fs::create_dir_all(&outside).expect("create outside directory");
+
+        #[cfg(windows)]
+        let link_result =
+            std::os::windows::fs::symlink_dir(&outside, destination.join(".copylane"));
+        #[cfg(not(windows))]
+        let link_result = std::os::unix::fs::symlink(&outside, destination.join(".copylane"));
+        if link_result.as_ref().is_err_and(|error| {
+            error.kind() == std::io::ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(1314)
+        }) {
+            return;
+        }
+        link_result.expect("create symlink fixture");
+
+        let result = TransferJob::prepare(
+            std::slice::from_ref(&source),
+            options(&destination, ConflictPolicy::Fail, false),
+        );
+        assert!(matches!(result, Err(CopyError::UnsupportedEntry(_))));
     }
 }

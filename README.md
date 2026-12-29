@@ -1,5 +1,7 @@
 # CopyLane
 
+English | [简体中文](README.zh-CN.md)
+
 [![CI](https://github.com/WODE25500/copylane/actions/workflows/ci.yml/badge.svg)](https://github.com/WODE25500/copylane/actions/workflows/ci.yml)
 
 **Verified file transfers that can survive interruptions.**
@@ -15,7 +17,7 @@ and media libraries. The first milestone provides a Rust core library and CLI:
 - modification-time preservation and persistent transfer manifests;
 - progress events designed for a future desktop UI.
 
-The project is an early `0.1.0` preview. A desktop UI, Explorer integration,
+The project is an early `0.1.1` preview. A desktop UI, Explorer integration,
 parallel directory scheduling, and transfer queues are deferred to later
 milestones.
 
@@ -83,4 +85,7 @@ Press Ctrl+C twice to terminate immediately without a graceful checkpoint.
 - The current CLI has no cloud, network, telemetry, or agent integration.
 - The database-free transfer manifest is local JSON. A corrupt or unrecognized
   manifest fails closed and leaves partial files available for inspection.
+
+See [SECURITY.md](SECURITY.md) for vulnerability reporting and
+[CHANGELOG.md](CHANGELOG.md) for release history.
 

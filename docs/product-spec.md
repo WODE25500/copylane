@@ -1,56 +1,59 @@
-# CopyLane 第一版产品说明
+# CopyLane Product Specification
 
-## 定位
+## Positioning
 
-CopyLane 是面向大文件、外置硬盘和视频素材用户的可靠文件复制引擎。
+CopyLane is a reliable file-transfer engine for large files, external drives,
+and video media workflows.
 
-核心承诺：
+Core promise:
 
-> 复制可以中断，校验结果可证明，覆盖旧文件不会无声破坏原文件。
+> Transfers can be interrupted, integrity can be proven, and replacing an
+> existing file never silently destroys the original.
 
-第一版不尝试复刻 TeraCopy 的完整界面，也不宣称未经测量的“更快复制”。
+The first release does not attempt to reproduce every TeraCopy feature and
+does not claim unmeasured speed advantages.
 
-## 第一里程碑验收标准
+## First-milestone acceptance criteria
 
-1. 支持单文件和多目录递归复制，拒绝跟随符号链接。
-2. 支持 `fail`、`skip`、`overwrite`、`rename` 四种目标冲突策略。
-3. 复制使用目标目录内的持久化临时文件，未完成内容不会冒充最终文件。
-4. 用户中断后再次执行相同命令，可以从已有临时文件恢复。
-5. 可选 BLAKE3 校验，只有源与临时目标完全一致后才能提交最终文件。
-6. 覆盖已有文件时先创建同卷备份；替换失败时恢复旧文件。
-7. 结束时移除成功的任务清单和临时文件；失败、取消或崩溃时保留可恢复状态。
-8. 空目录、空文件、中文路径、超过单个缓冲区的大文件均可正确处理。
-9. 目标目录位于源目录内部时拒绝执行，避免递归自复制。
-10. 测试、格式检查、Clippy 和 RustSec 依赖审计全部通过。
+1. Copy individual files and directory trees recursively without following symbolic links.
+2. Support `fail`, `skip`, `overwrite`, and `rename` conflict policies.
+3. Write persistent temporary files inside the destination; incomplete content must never appear as the final file.
+4. Resume from an existing partial file when the same command is rerun after interruption.
+5. Support optional BLAKE3 verification before committing the final target.
+6. Back up an existing target on the same volume and restore it if replacement fails.
+7. Delete successful job metadata; preserve recoverable state after failure, cancellation, or a crash.
+8. Handle empty directories, empty files, Unicode paths, and files larger than one buffer.
+9. Reject destinations inside source directories to prevent recursive self-copy.
+10. Pass tests, formatting, Clippy, and RustSec dependency auditing.
 
-## 第一版非目标
+## Non-goals
 
-- 不做桌面 UI 或 Explorer 右键集成。
-- 不做并行调度优化。
-- 不做暂停按钮、速度图或队列管理。
-- 不做网络传输或云同步。
-- 不做重复文件检测。
-- 不做低层磁盘直接写入。
+- Desktop UI or Explorer integration.
+- Parallel scheduling optimization.
+- Pause buttons, speed graphs, or queue management.
+- Network transfer or cloud synchronization.
+- Duplicate-file detection.
+- Low-level direct disk writes.
 
-## 后续路线
+## Roadmap
 
-### 第二阶段：桌面体验
+### Milestone 2: Desktop experience
 
-- Tauri 桌面界面。
-- 拖放源与目标、实时速度、剩余时间和 Ctrl+C 状态展示。
-- 任务队列、暂停、重试与失败文件列表。
-- Explorer“使用 CopyLane 粘贴”。
+- Tauri desktop interface.
+- Drag-and-drop sources and destinations with live speed, ETA, and cancellation status.
+- Job queue, retry controls, and failed-file list.
+- Explorer "Paste with CopyLane".
 
-### 第三阶段：可靠性与性能
+### Milestone 3: Reliability and performance
 
-- 小文件与大文件的自适应调度。
-- 多卷并行与 HDD 顺序 I/O 策略。
-- 可选的复制后 `sync_all` 持久化模式。
-- 百万文件基准测试与内存上限。
+- Adaptive scheduling for small and large files.
+- Multi-volume scheduling and sequential I/O policy for HDDs.
+- Optional post-copy `sync_all` durability mode.
+- Million-file benchmarks and memory bounds.
 
-### 第四阶段：可向用户证明的交付
+### Milestone 4: Provable delivery
 
-- 可导出 BLAKE3 清单。
-- 复制报告与失败原因摘要。
-- 备份校验和增量备份。
+- Exportable BLAKE3 manifests.
+- Transfer reports with failure summaries.
+- Backup verification and incremental backup.
 

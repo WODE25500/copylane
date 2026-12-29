@@ -12,7 +12,11 @@ use copylane_core::{
 };
 
 #[derive(Debug, Parser)]
-#[command(name = "copylane", version, about = "可恢复、可校验的文件复制工具")]
+#[command(
+    name = "copylane",
+    version,
+    about = "Resumable, verifiable file copy tool"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -20,27 +24,27 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// 复制一个或多个文件/目录到目标目录。
+    /// Copy one or more files or directories into a destination directory.
     Copy {
         #[arg(required = true)]
         sources: Vec<PathBuf>,
 
-        /// 目标目录；复制成功后会在其中保留源名称。
+        /// Destination directory; each completed source keeps its top-level name.
         #[arg(long = "to")]
         destination: PathBuf,
 
         #[arg(long, value_enum, default_value_t = ConflictArgument::Fail)]
         conflict: ConflictArgument,
 
-        /// 复制完成后用 BLAKE3 校验源与目标。
+        /// Verify each completed source and target pair with BLAKE3.
         #[arg(long)]
         verify: bool,
 
-        /// 单个 I/O 缓冲区大小，单位 MiB。
+        /// I/O buffer size in MiB.
         #[arg(long, default_value_t = 4)]
         buffer_mib: usize,
 
-        /// 输出机器可读结果，不显示交互进度。
+        /// Print machine-readable results without interactive progress.
         #[arg(long)]
         json: bool,
     },
@@ -123,10 +127,14 @@ fn install_signal_handler(cancellation: CancellationSignal) -> Result<()> {
     ctrlc::set_handler(move || {
         let current = count.fetch_add(1, Ordering::SeqCst) + 1;
         if current == 1 {
-            eprintln!("\n收到中断信号，正在安全保存进度；再次按 Ctrl+C 将立即退出。");
+            eprintln!(
+                "\nInterrupt received; saving progress safely. Press Ctrl+C again to exit immediately."
+            );
             cancellation.cancel();
         } else {
-            eprintln!("\n强制退出：任务清单和临时文件已保留，可重新运行恢复。");
+            eprintln!(
+                "\nForce exit requested. Transfer metadata and partial files are preserved for resume."
+            );
             std::process::exit(130);
         }
     })
@@ -149,18 +157,14 @@ impl TextProgress {
     }
 
     fn print_summary(&self, summary: &copylane_core::JobSummary) {
-        let mode = if summary.is_resumed {
-            "恢复"
-        } else {
-            "新建"
-        };
+        let mode = if summary.is_resumed { "resume" } else { "new" };
         println!(
-            "任务 {mode}: {} | {} 个文件 | {}",
+            "Job {mode}: {} | {} files | {}",
             short_job_id(&summary.job_id),
             summary.total_files,
             human_size(summary.total_bytes)
         );
-        println!("目标: {}", summary.destination.display());
+        println!("Destination: {}", summary.destination.display());
     }
 
     fn handle(&mut self, event: TransferEvent) {
@@ -176,7 +180,7 @@ impl TextProgress {
                 self.finish();
                 if resume_from > 0 {
                     println!(
-                        "继续: {} -> {} | 从 {} / {} 恢复",
+                        "Resume: {} -> {} | resuming at {} / {}",
                         source.display(),
                         target.display(),
                         human_size(resume_from),
@@ -184,7 +188,7 @@ impl TextProgress {
                     );
                 } else {
                     println!(
-                        "复制: {} -> {} | {}",
+                        "Copy: {} -> {} | {}",
                         source.display(),
                         target.display(),
                         human_size(size_bytes)
@@ -221,14 +225,14 @@ impl TextProgress {
                 ..
             } => {
                 self.finish();
-                let verification = if verified { " | BLAKE3 已校验" } else { "" };
+                let verification = if verified { " | BLAKE3 verified" } else { "" };
                 let resumed = if resumed_bytes > 0 {
-                    format!(" | 恢复 {}", human_size(resumed_bytes))
+                    format!(" | resumed {}", human_size(resumed_bytes))
                 } else {
                     String::new()
                 };
                 println!(
-                    "完成: {} | 本次写入 {}{}{}",
+                    "Finished: {} | wrote {}{}{}",
                     target.display(),
                     human_size(copied_bytes),
                     resumed,
@@ -237,7 +241,7 @@ impl TextProgress {
             }
             TransferEvent::FileSkipped { target, reason, .. } => {
                 self.finish();
-                println!("跳过: {} | {reason}", target.display());
+                println!("Skipped: {} | {reason}", target.display());
             }
         }
     }
@@ -252,11 +256,11 @@ impl TextProgress {
 
 fn print_report(report: &TransferReport) {
     let status = match report.status {
-        TransferStatus::Completed => "完成",
-        TransferStatus::Cancelled => "已中断，可重新运行相同命令恢复",
+        TransferStatus::Completed => "completed",
+        TransferStatus::Cancelled => "cancelled; rerun the same command to resume",
     };
     println!(
-        "任务{status} | 复制 {} 个文件 | 跳过 {} 个 | 本次写入 {} | 恢复 {} | 校验 {} 个 | {} ms",
+        "Transfer {status} | copied {} files | skipped {} | wrote {} | resumed {} | verified {} | {} ms",
         report.copied_files,
         report.skipped_files,
         human_size(report.copied_bytes),
